@@ -1,0 +1,35 @@
+name: Sync stage/k2d from live2d-forge
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-k2d-stage.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone pengx17/live2d-forge and copy stage/k2d
+        run: |
+          git clone --depth 1 https://github.com/pengx17/live2d-forge.git /tmp/live2d-forge
+          mkdir -p stage
+          rm -rf stage/k2d
+          cp -r /tmp/live2d-forge/stage/k2d stage/k2d
+
+      - name: Commit and push stage/k2d
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add stage/k2d
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync stage/k2d from pengx17/live2d-forge"
+            git push
+          fi

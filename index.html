@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Melisa K2D Viewer — Live2D Forge</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --panel: rgba(20, 24, 33, 0.82);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #eef1f6;
+      --muted: #9aa4b2;
+      --accent: #6ea8fe;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #1d2230 0%, var(--bg) 75%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    #stage {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    .topbar {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      backdrop-filter: blur(10px);
+      font-size: 13px;
+      z-index: 10;
+    }
+    #status {
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #status.error { color: #ff8585; white-space: normal; }
+    .controls {
+      position: fixed;
+      bottom: 12px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      backdrop-filter: blur(10px);
+      z-index: 10;
+    }
+    button, .file-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:active, .file-btn:active { background: rgba(110, 168, 254, 0.28); }
+    .file-btn {
+      border-color: rgba(110, 168, 254, 0.45);
+      color: var(--accent);
+    }
+    input[type="file"] { display: none; }
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 0 6px;
+    }
+    input[type="range"] { width: 84px; accent-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span id="status">Memuat ./melisa.k2d...</span>
+    <label class="file-btn">
+      Pilih .k2d
+      <input id="fileInput" type="file" accept=".k2d" />
+    </label>
+  </header>
+
+  <canvas id="stage"></canvas>
+
+  <div class="controls">
+    <button id="btnBlink" type="button">Kedip</button>
+    <button id="btnBounce" type="button">Bounce</button>
+    <button id="btnWind" type="button">Angin</button>
+    <button id="btnReset" type="button">Reset</button>
+    <label class="slider-wrap">
+      Mulut
+      <input id="mouthSlider" type="range" min="0" max="1" step="0.02" value="0" />
+    </label>
+    <label class="slider-wrap">
+      Zoom
+      <input id="zoomSlider" type="range" min="0.6" max="2.0" step="0.05" value="1.0" />
+    </label>
+  </div>
+
+  <script type="module">
+    import { K2DStagePlayer } from './stage/k2d/k2d_stage_player.js';
+
+    const DEFAULT_MODEL = './melisa.k2d';
+    const canvas = document.getElementById('stage');
+    const statusEl = document.getElementById('status');
+    const fileInput = document.getElementById('fileInput');
+    const mouthSlider = document.getElementById('mouthSlider');
+    const zoomSlider = document.getElementById('zoomSlider');
+
+    let player = null;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    // State interaksi sentuh/mouse
+    const target = { yaw: 0, pitch: 0, gazeX: 0, gazeY: 0 };
+    const current = { yaw: 0, pitch: 0, gazeX: 0, gazeY: 0 };
+    let dragging = false;
+    let prevX = 0;
+    let prevY = 0;
+    let blinkTimer = 0;
+    let windTimer = 0;
+
+    function setStatus(msg, isError = false) {
+      statusEl.textContent = msg;
+      statusEl.classList.toggle('error', isError);
+    }
+
+    async function loadK2DBytes(bytes, label) {
+      if (!navigator.gpu) {
+        setStatus('WebGPU tidak aktif. Buka chrome://flags dan aktifkan #enable-unsafe-webgpu.', true);
+        return;
+      }
+      setStatus(`Menyiapkan ${label}...`);
+      if (player) {
+        player.dispose();
+        player = null;
+      }
+      try {
+        player = await K2DStagePlayer.fromBytes(canvas, new Uint8Array(bytes), { maxDpr: 2 });
+        player.view.zoom = parseFloat(zoomSlider.value) || 1.0;
+        setStatus(`Aktif: ${label} (geser layar untuk tes gerak)`);
+      } catch (err) {
+        console.error(err);
+        setStatus(`Gagal memuat ${label}: ${err?.message || err}`, true);
+      }
+    }
+
+    async function loadFromUrl(url) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status} — ketuk "Pilih .k2d" untuk muat dari HP`);
+        const buf = await res.arrayBuffer();
+        await loadK2DBytes(buf, url);
+      } catch (err) {
+        setStatus(err?.message || String(err), true);
+      }
+    }
+
+    // Muat file .k2d langsung dari penyimpanan HP
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      await loadK2DBytes(buf, file.name);
+      fileInput.value = '';
+    });
+
+    // Interaksi geser (mendukung layar sentuh HP & mouse)
+    function updateLookFromPoint(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ny = ((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+      target.yaw = Math.max(-1, Math.min(1, nx)) * 20;
+      target.pitch = Math.max(-1, Math.min(1, -ny)) * 14;
+      target.gazeX = Math.max(-1, Math.min(1, nx));
+      target.gazeY = Math.max(-1, Math.min(1, -ny));
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      prevX = e.clientX;
+      prevY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+      updateLookFromPoint(e.clientX, e.clientY);
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - prevX;
+      const dy = e.clientY - prevY;
+      prevX = e.clientX;
+      prevY = e.clientY;
+      updateLookFromPoint(e.clientX, e.clientY);
+      if (player) player.applyDrag(dx, dy, 1 / 60);
+    });
+
+    const stopDrag = () => {
+      dragging = false;
+      target.yaw = 0;
+      target.pitch = 0;
+      target.gazeX = 0;
+      target.gazeY = 0;
+    };
+    canvas.addEventListener('pointerup', stopDrag);
+    canvas.addEventListener('pointercancel', stopDrag);
+
+    // Tombol kontrol cepat
+    document.getElementById('btnBlink').addEventListener('click', () => { blinkTimer = 0.22; });
+    document.getElementById('btnBounce').addEventListener('click', () => {
+      if (player) player.triggerBounce(1.0);
+    });
+    document.getElementById('btnWind').addEventListener('click', () => {
+      windTimer = 1.6;
+      if (player) player.wind(1.8, 0.15);
+    });
+    document.getElementById('btnReset').addEventListener('click', () => {
+      mouthSlider.value = '0';
+      zoomSlider.value = '1.0';
+      stopDrag();
+      if (player) {
+        player.reset();
+        player.view.zoom = 1.0;
+      }
+    });
+    zoomSlider.addEventListener('input', () => {
+      if (player) player.view.zoom = parseFloat(zoomSlider.value) || 1.0;
+    });
+
+    function tick(now) {
+      rafId = requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      if (!player) return;
+
+      const lerp = 1 - Math.exp(-dt * 10);
+      current.yaw += (target.yaw - current.yaw) * lerp;
+      current.pitch += (target.pitch - current.pitch) * lerp;
+      current.gazeX += (target.gazeX - current.gazeX) * lerp;
+      current.gazeY += (target.gazeY - current.gazeY) * lerp;
+
+      let eyeOpen = 1.0;
+      if (blinkTimer > 0) {
+        blinkTimer = Math.max(0, blinkTimer - dt);
+        eyeOpen = Math.abs((blinkTimer / 0.22) * 2 - 1);
+      }
+      if (windTimer > 0) {
+        windTimer = Math.max(0, windTimer - dt);
+        if (windTimer === 0) player.wind(0, 0);
+      }
+
+      player.setParameter('ParamAngleX', current.yaw);
+      player.setParameter('ParamAngleY', current.pitch);
+      player.setParameter('ParamEyeBallX', current.gazeX);
+      player.setParameter('ParamEyeBallY', current.gazeY);
+      player.setParameter('ParamEyeLOpen', eyeOpen);
+      player.setParameter('ParamEyeROpen', eyeOpen);
+      player.setParameter('ParamMouthOpenY', parseFloat(mouthSlider.value) || 0);
+      player.update(dt);
+      player.draw();
+    }
+
+    rafId = requestAnimationFrame(tick);
+    loadFromUrl(DEFAULT_MODEL);
+  </script>
+</body>
+</html>
